@@ -1,0 +1,314 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NAVIK</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0b0b;--card:#1a1a1a;--line:#333;--acc:#e8622c;--txt:#eee;--sub:#999}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,system-ui,sans-serif;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+.wrap{max-width:480px;margin:0 auto;padding:14px}
+h1{font-size:18px;margin:4px 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+label{font-size:12px;color:var(--sub);display:block;margin-bottom:4px}
+input,select{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:#111;color:var(--txt);font-size:15px;margin-bottom:10px}
+button{padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:#222;color:var(--txt);font-size:14px}
+button.main{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600;width:100%;padding:13px}
+button:disabled{opacity:.5}
+.row2{display:flex;gap:8px}
+.row2>*{flex:1}
+.thumb{width:100%;border-radius:10px;margin-bottom:10px;max-height:260px;object-fit:contain;background:#000}
+.field{margin-bottom:8px}
+.field label{margin-bottom:3px}
+.msg{font-size:13px;padding:8px 10px;border-radius:8px;margin-bottom:10px}
+.msg.ok{background:#1f4d2a}
+.msg.err{background:#5a2020}
+.msg.info{background:#333}
+.sus{border:1px solid #ff5a5f!important}
+#gate{position:fixed;inset:0;background:#0b0b0b;display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:20px;background:#333;margin-left:6px}
+.badge.done{background:#1f4d2a}.badge.err{background:#5a2020}.badge.wait{background:#444}
+small.help{color:var(--sub);font-size:11px}
+</style></head>
+<body>
+<div id="gate">
+  <div class="card" style="max-width:360px;width:100%">
+    <h1 id="gTitle">NAVIK access</h1>
+    <div id="gBody"></div>
+  </div>
+</div>
+
+<div class="wrap">
+  <h1>NAVIK</h1>
+
+  <div class="card" id="settingsCard">
+    <label>Gemini API key</label>
+    <input id="key" type="password" placeholder="Paste your Gemini key">
+    <label>Google Form link (the one people fill — ends in /viewform)</label>
+    <input id="formurl" placeholder="https://docs.google.com/forms/d/e/.../viewform">
+    <label>Entry-ID map (paste a pre-filled link — see help)</label>
+    <input id="prefill" placeholder="Paste pre-filled link here, then tap Read">
+    <div class="row2"><button id="readPrefill">Read map</button><button id="saveSettings">Save</button></div>
+    <div id="mapStatus" class="msg info" style="margin-top:8px"></div>
+    <small class="help">Tap the ⓘ below for how to make the pre-filled link once.</small>
+    <div style="margin-top:6px"><button id="helpBtn">How do I get that link?</button></div>
+  </div>
+
+  <div class="card">
+    <button class="main" id="shoot">📷 Take / choose photo</button>
+    <input id="file" type="file" accept="image/*" capture="environment" style="display:none">
+  </div>
+
+  <div id="result"></div>
+  <img id="thumb" class="thumb" style="display:none">
+  <div id="fields"></div>
+  <div class="row2" style="margin-top:6px">
+    <button class="main" id="submitBtn" disabled>Submit to form</button>
+    <button id="retakeBtn" style="display:none">Retake</button>
+  </div>
+</div>
+
+<iframe name="sinkframe" style="display:none"></iframe>
+<form id="sinkform" target="sinkframe" method="POST" style="display:none"></form>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// ================= access gate (same server as the extension) =================
+const SERVER_URL = 'https://script.google.com/macros/s/AKfycbyRxXZCD6oSRNAC5RCOieyYH7q2G3-uxV0EOJhwQ0sViTmtai7VuoaxcBEuNmMfvO8gxA/exec';
+
+function gateShow(html){ $('gate').style.display='flex'; $('gBody').innerHTML=html; }
+function gateHide(){ $('gate').style.display='none'; }
+async function gateCheck(uid){
+  try{
+    const r = await fetch(SERVER_URL+'?'+new URLSearchParams({action:'status', uid}));
+    const j = await r.json();
+    if(j.status) localStorage.setItem('fh_status', j.status);
+    return j.status || localStorage.getItem('fh_status') || 'pending';
+  }catch(e){ return localStorage.getItem('fh_status') || 'pending'; }
+}
+function gateRenderWait(){
+  gateShow(`<p>Your request has been sent. Please wait for approval.</p>
+  <p style="color:var(--sub);font-size:12px">Checks automatically — no need to reload.</p>`);
+}
+function gateRenderBlocked(){
+  gateShow(`<p style="color:#ff6b6b">Access has been turned off by the admin.</p>`);
+}
+function gateRenderForm(){
+  gateShow(`<label>Your name</label><input id="gName">
+  <label>Your phone number</label><input id="gPhone">
+  <button class="main" id="gSend">Request access</button>
+  <p style="color:#d1b85a;font-size:12px;margin-top:10px">Do not share this link with anyone else. Each person needs their own approval.</p>`);
+  $('gSend').onclick = async ()=>{
+    const name=$('gName').value.trim(), phone=$('gPhone').value.trim();
+    if(!name||!phone){ alert('Please fill in both fields.'); return; }
+    $('gSend').disabled=true; $('gSend').textContent='Sending...';
+    let uid = localStorage.getItem('fh_uid');
+    if(!uid){ uid = crypto.randomUUID(); localStorage.setItem('fh_uid', uid); }
+    try{
+      const r = await fetch(SERVER_URL+'?'+new URLSearchParams({action:'request', uid, name, phone}));
+      const j = await r.json();
+      localStorage.setItem('fh_status', j.status || 'pending');
+    }catch(e){ localStorage.setItem('fh_status','pending'); }
+    gatePoll();
+  };
+}
+let gateTimer=null;
+async function gatePoll(){
+  clearTimeout(gateTimer);
+  const uid = localStorage.getItem('fh_uid');
+  if(!uid){ gateRenderForm(); return; }
+  const status = await gateCheck(uid);
+  if(status==='approved') gateHide();
+  else if(status==='blocked') gateRenderBlocked();
+  else gateRenderWait();
+  gateTimer = setTimeout(gatePoll, 8000);
+}
+gatePoll();
+
+// ================= settings =================
+$('key').value = localStorage.getItem('gkey') || '';
+$('formurl').value = localStorage.getItem('formurl') || '';
+let entryMap = {};
+try{ entryMap = JSON.parse(localStorage.getItem('entryMap')||'{}'); }catch(e){}
+function showMapStatus(){
+  const n = Object.keys(entryMap).length;
+  $('mapStatus').textContent = n ? `${n} field(s) mapped — ready to submit.` : 'No fields mapped yet.';
+  $('mapStatus').className = 'msg ' + (n ? 'ok' : 'info');
+}
+showMapStatus();
+
+$('saveSettings').onclick = ()=>{
+  localStorage.setItem('gkey', $('key').value.trim());
+  localStorage.setItem('formurl', $('formurl').value.trim());
+  $('saveSettings').textContent='Saved'; setTimeout(()=>$('saveSettings').textContent='Save',900);
+};
+
+$('helpBtn').onclick = ()=>{
+  alert("One-time setup, on a computer:\n\n1. Open your Google Form (the edit view).\n2. Click the ⋮ (three dots) at top right → 'Get pre-filled link'.\n3. For EACH question, type the field's key exactly (see list below) into that question's answer box, then click Next.\n4. At the end, click 'Get link' and COPY that whole link.\n5. Paste it into the 'Entry-ID map' box here and tap 'Read map'.\n\nType these exact words into each matching question:\nqr_no, fs_code, registration_date, student_name, father_name, dob, phone, gender, email, address, pin_code, school, exam_fee, fee_date\n\n(For Gender/Exam fee, pick whichever radio option is closest and it'll still map correctly.)");
+};
+
+$('readPrefill').onclick = ()=>{
+  const link = $('prefill').value.trim();
+  if(!link){ alert('Paste the pre-filled link first.'); return; }
+  let url;
+  try{ url = new URL(link); }catch(e){ alert('That doesn\'t look like a valid link.'); return; }
+  const map = {};
+  for(const [k,v] of url.searchParams){
+    if(!k.startsWith('entry.')) continue;
+    const key = String(v).trim().toLowerCase();
+    if(FIELDS.some(f=>f[0]===key)) map[key] = k;
+  }
+  entryMap = map;
+  localStorage.setItem('entryMap', JSON.stringify(map));
+  showMapStatus();
+};
+
+// ================= fields & prompt (same as NAVIK extension) =================
+const FIELDS = [
+  ['qr_no','Qr No','text'],['fs_code','FS code','text'],
+  ['registration_date','Date of registration','date'],['student_name','Student name','text'],
+  ['father_name','Fathers name','text'],['dob','Date of birth','date'],
+  ['phone','Phone number','text'],['gender','Gender','gender'],
+  ['email','Email / Gmail','text'],['address','Address','text'],
+  ['pin_code','Pin code','text'],['school','School','text'],
+  ['exam_fee','Exam fee','yn'],['fee_date','Fee date','date'],
+];
+const PROMPT = `This is a photo of a paper registration form (AACST Scholarship & Admission Test Registration). It may be rotated or sideways. Read it carefully, including handwriting.
+Return ONLY a JSON object with these keys:
+qr_no (number printed under the barcode), fs_code (text next to "FS:"), registration_date (Date of Registration copied exactly as printed, in the paper's own order DAY/MONTH/YEAR, e.g. 11/12/26. Do NOT reorder or convert it), student_name (Full Name), father_name (Fathers Name), dob (Date of Birth copied exactly as printed, in the paper's own order DAY/MONTH/YEAR, e.g. 02/10/2010. Do NOT reorder or convert it), phone (digits only), gender ("Female" if the Female box is ticked, "Male" if the Male box is ticked, else null), email (email address if written, else null), address, pin_code (digits only), school, fee_date (DAY/MONTH/YEAR exactly as written if present, else null).
+Use null for anything missing or unreadable. Never guess digits you cannot read.`;
+
+function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+
+function normalizeDate(s){
+  if(!s) return null;
+  const m = String(s).match(/(\d{1,2})\D+(\d{1,2})\D+(\d{2,4})/);
+  if(!m) return null;
+  let [,d,mo,y] = m;
+  if(y.length===2) y = (Number(y)>30?'19':'20')+y;
+  return `${y}-${mo.padStart(2,'0')}-${d.padStart(2,'0')}`;
+}
+
+async function extract(dataUrl){
+  const key = localStorage.getItem('gkey');
+  if(!key) throw new Error('Paste your Gemini API key above and tap Save.');
+  const models = ['gemini-3.5-flash-lite','gemini-3.5-flash','gemini-3.1-flash-lite'];
+  const body = JSON.stringify({
+    contents:[{parts:[{inline_data:{mime_type:'image/jpeg',data:dataUrl.split(',')[1]}},{text:PROMPT}]}],
+    generationConfig:{responseMimeType:'application/json',temperature:0}
+  });
+  let lastErr='unknown error';
+  for(let round=0; round<3; round++){
+    for(const model of models){
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+      let r;
+      try{ r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body}); }
+      catch(e){ lastErr='network error'; await sleep(2000); continue; }
+      if(r.ok){
+        const j = await r.json();
+        const t = (j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('');
+        try{
+          const o = JSON.parse(t.replace(/```json|```/g,'').trim());
+          ['registration_date','dob','fee_date'].forEach(k=>{ o[k]=normalizeDate(o[k]); });
+          o.exam_fee='No';
+          if(o.email) o.email=String(o.email).trim();
+          if(o.gender && !['Female','Male','Others'].includes(o.gender)) o.gender=null;
+          return o;
+        }catch(e){ lastErr='could not understand the answer'; continue; }
+      }
+      const txt=(await r.text()).slice(0,160);
+      lastErr = 'Gemini error '+r.status+': '+txt;
+      if([400,401,403].includes(r.status)) throw new Error(lastErr);
+      await sleep(1200);
+    }
+    await sleep(3000+round*3000);
+  }
+  throw new Error('Gemini is busy. Wait a bit and retake. Last error: '+lastErr);
+}
+
+// ================= photo capture & extraction =================
+let currentData = null, currentDataUrl = null;
+
+$('shoot').onclick = ()=> $('file').click();
+$('file').onchange = async e=>{
+  const f = e.target.files[0]; e.target.value='';
+  if(!f) return;
+  const dataUrl = await new Promise((res,rej)=>{
+    const fr = new FileReader();
+    fr.onload = ()=>res(fr.result); fr.onerror = ()=>rej(fr.error);
+    fr.readAsDataURL(f);
+  });
+  currentDataUrl = dataUrl;
+  $('thumb').src = dataUrl; $('thumb').style.display='block';
+  $('fields').innerHTML=''; $('submitBtn').disabled=true;
+  $('result').innerHTML = '<div class="msg info">Reading photo...</div>';
+  try{
+    currentData = await extract(dataUrl);
+    renderFields();
+    $('result').innerHTML = '<div class="msg ok">Read. Check each value before submitting.</div>';
+    $('submitBtn').disabled = false;
+  }catch(err){
+    $('result').innerHTML = `<div class="msg err">${err.message}</div>`;
+  }
+};
+
+function suspicious(k,v,d){
+  if(!v) return '';
+  if(k==='phone' && !/^\d{10}$/.test(String(v).replace(/\s/g,''))) return 'phone is not 10 digits';
+  if(k==='pin_code' && !/^\d{6}$/.test(String(v).replace(/\s/g,''))) return 'PIN is not 6 digits';
+  if(k==='dob'){
+    const age = new Date().getFullYear() - Number(String(v).slice(0,4));
+    if(age<8 || age>20) return 'unusual birth year';
+  }
+  return '';
+}
+
+function renderFields(){
+  $('fields').innerHTML='';
+  FIELDS.forEach(([k,label,type])=>{
+    const div = document.createElement('div'); div.className='field';
+    const l = document.createElement('label'); l.textContent=label;
+    let inp;
+    if(type==='gender'){
+      inp=document.createElement('select');
+      ['', 'Female','Male','Others'].forEach(v=>{ const o=document.createElement('option'); o.value=v; o.textContent=v||'(leave blank)'; inp.appendChild(o); });
+    } else if(type==='yn'){
+      inp=document.createElement('select');
+      ['No','Yes'].forEach(v=>{ const o=document.createElement('option'); o.value=v; o.textContent=v; inp.appendChild(o); });
+    } else {
+      inp=document.createElement('input');
+      inp.type = type==='date' ? 'date' : 'text';
+    }
+    inp.value = currentData[k] ?? '';
+    const check=()=>{ const why=suspicious(k,inp.value,currentData); inp.classList.toggle('sus',!!why); };
+    inp.oninput = ()=>{ currentData[k]=inp.value; check(); };
+    div.append(l,inp); $('fields').appendChild(div); check();
+  });
+}
+
+$('retakeBtn').onclick = ()=>{ $('file').click(); };
+
+// ================= submit: hidden form POST straight to Google Forms =================
+$('submitBtn').onclick = ()=>{
+  const formurl = $('formurl').value.trim();
+  if(!formurl){ alert('Paste your Google Form link in Settings first.'); return; }
+  if(!Object.keys(entryMap).length){ alert('Read the entry-ID map in Settings first (one-time setup).'); return; }
+  const action = formurl.replace(/\/viewform.*$/,'/formResponse');
+  const f = $('sinkform');
+  f.innerHTML=''; f.action = action;
+  FIELDS.forEach(([k])=>{
+    const entry = entryMap[k];
+    if(!entry) return;
+    const v = currentData[k];
+    if(v==null || v==='') return;
+    const input = document.createElement('input');
+    input.name = entry; input.value = v;
+    f.appendChild(input);
+  });
+  f.submit();
+  $('result').innerHTML = '<div class="msg ok">Submitted. (Check your response sheet to confirm.)</div>';
+  $('submitBtn').disabled = true;
+  $('thumb').style.display='none'; $('fields').innerHTML=''; currentData=null;
+};
+</script>
+</body></html>
